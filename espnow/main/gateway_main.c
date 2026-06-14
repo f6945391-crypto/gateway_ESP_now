@@ -107,10 +107,16 @@ static void task_uart_tx(void *arg)
         if (it.len == sizeof(Nodo2Packet_t)) {
             Nodo2Packet_t *p = (Nodo2Packet_t *)it.data;
             p->rssi_dbm = it.rssi;   /* RSSI real del enlace, medido en el gateway */
+            /* Log COMPLETO: los 14 campos que llegan en el paquete. */
             ESP_LOGI(TAG,
-                "RX nodo%u rssi=%ddBm CO2=%uppm T=%.1f H=%.1f I=%.2fmA P=%.1fhPa Gas=%uOhm alert=%u",
+                "RX nodo%u | rssi=%ddBm | CO2=%uppm T=%.1fC H=%.1f%% | "
+                "V=%.2fV I=%.2fmA Pot=%.1fmW | Pres=%.1fhPa Gas=%uOhm | "
+                "ts=%us latTX=%uus | alert=%u i2cErr=%u",
                 p->node_id, it.rssi, p->co2_ppm, p->temperature_c, p->humidity_rh,
-                p->current_ma, p->pressure_hpa, (unsigned)p->gas_resistance, p->alert_flag);
+                p->bus_voltage_v, p->current_ma, p->power_mw,
+                p->pressure_hpa, (unsigned)p->gas_resistance,
+                (unsigned)p->timestamp_s, (unsigned)p->tx_latency_us,
+                p->alert_flag, p->diag_i2c_errors);
         } else {
             ESP_LOGW(TAG, "RX %u bytes (formato no-Nodo2) de %02X:%02X:%02X:%02X:%02X:%02X rssi=%d",
                 it.len, it.mac[0], it.mac[1], it.mac[2], it.mac[3], it.mac[4], it.mac[5], it.rssi);
