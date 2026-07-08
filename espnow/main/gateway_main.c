@@ -10,7 +10,9 @@
  *   - El callback ESP-NOW corre en contexto de tarea WiFi (NO ISR):
  *     se usa xQueueSend, no xQueueSendFromISR.
  *   - Frame UART de LONGITUD VARIABLE: reenvia el payload crudo + su len,
- *     sin asumir sizeof(Nodo2Packet_t) -> soporta nodos heterogeneos.
+ *     sin asumir sizeof(NodoPacket_t) -> soporta nodos heterogeneos.
+ *   - Log legible por node_id: cada nodo reinterpreta los campos del
+ *     paquete unificado con su propia semantica (ver log_packet()).
  *   - Canal WiFi fijado explicitamente para que coincida con los nodos.
  *   - Imprime su propia MAC al arrancar (la que va en GATEWAY_MAC de los nodos).
  *
@@ -89,9 +91,59 @@ static size_t build_frame(const gw_rx_item_t *it, uint8_t *out)
 }
 
 /* ====================================================================
+ * NODE_ID_* — identificadores de nodo conocidos por la red.
+ * Deben coincidir con NODE_ID de cada proyecto de nodo.
+ * ==================================================================== */
+#define NODE_ID_OXIMETRO   1   /* Nodo 01: SpO2 / frecuencia cardiaca */
+#define NODE_ID_AMBIENTAL  2   /* Nodo 02: CO2 / temperatura / humedad / gas */
+#define NODE_ID_ACTUADOR   3   /* Nodo 03: rele on/off */
+
+/* ====================================================================
+ * Log legible por tipo de nodo. Cada node_id reinterpreta los campos
+ * genericos de NodoPacket_t segun su propia semantica (ver comentario
+ * en gateway_types.h).
+ * ==================================================================== */
+static void log_packet(const NodoPacket_t *p, int8_t rssi)
+{
+    switch (p->node_id) {
+    case NODE_ID_OXIMETRO:
+        ESP_LOGI(TAG,
+            "RX nodo%u [OXIMETRO] | rssi=%ddBm | HR=%ubpm SpO2=%.1f%% | "
+            "V=%.2fV I=%.2fmA Pot=%.1fmW | ts=%us latTX=%uus | alert=%u i2cErr=%u",
+            p->node_id, rssi, p->co2_ppm, p->pressure_hpa,
+            p->bus_voltage_v, p->current_ma, p->power_mw,
+            (unsigned)p->timestamp_s, (unsigned)p->tx_latency_us,
+            p->alert_flag, p->diag_i2c_errors);
+        break;
+    case NODE_ID_AMBIENTAL:
+        ESP_LOGI(TAG,
+            "RX nodo%u [AMBIENTAL] | rssi=%ddBm | CO2=%uppm T=%.1fC H=%.1f%% | "
+            "V=%.2fV I=%.2fmA Pot=%.1fmW | Pres=%.1fhPa Gas=%uOhm | "
+            "ts=%us latTX=%uus | alert=%u i2cErr=%u",
+            p->node_id, rssi, p->co2_ppm, p->temperature_c, p->humidity_rh,
+            p->bus_voltage_v, p->current_ma, p->power_mw,
+            p->pressure_hpa, (unsigned)p->gas_resistance,
+            (unsigned)p->timestamp_s, (unsigned)p->tx_latency_us,
+            p->alert_flag, p->diag_i2c_errors);
+        break;
+    case NODE_ID_ACTUADOR:
+        ESP_LOGI(TAG,
+            "RX nodo%u [ACTUADOR] | rssi=%ddBm | rele=%s | ts=%us latTX=%uus",
+            p->node_id, rssi, p->alert_flag ? "ON" : "OFF",
+            (unsigned)p->timestamp_s, (unsigned)p->tx_latency_us);
+        break;
+    default:
+        ESP_LOGW(TAG, "RX nodo%u [DESCONOCIDO] | rssi=%ddBm | dump crudo de 42 bytes reenviado por UART",
+            p->node_id, rssi);
+        break;
+    }
+}
+
+/* ====================================================================
  * Tarea de reenvio por UART (consume la cola).
- * Si el paquete es un Nodo2Packet_t, inyecta el RSSI real medido por el
- * gateway en el campo rssi_dbm y registra un log legible.
+ * Si el paquete tiene el tamanio de NodoPacket_t, inyecta el RSSI real
+ * medido por el gateway en el campo rssi_dbm y registra un log legible
+ * segun el node_id (ver log_packet()).
  * ==================================================================== */
 static void task_uart_tx(void *arg)
 {
@@ -104,21 +156,12 @@ static void task_uart_tx(void *arg)
         }
         s_rx_count++;
 
-        if (it.len == sizeof(Nodo2Packet_t)) {
-            Nodo2Packet_t *p = (Nodo2Packet_t *)it.data;
+        if (it.len == sizeof(NodoPacket_t)) {
+            NodoPacket_t *p = (NodoPacket_t *)it.data;
             p->rssi_dbm = it.rssi;   /* RSSI real del enlace, medido en el gateway */
-            /* Log COMPLETO: los 14 campos que llegan en el paquete. */
-            ESP_LOGI(TAG,
-                "RX nodo%u | rssi=%ddBm | CO2=%uppm T=%.1fC H=%.1f%% | "
-                "V=%.2fV I=%.2fmA Pot=%.1fmW | Pres=%.1fhPa Gas=%uOhm | "
-                "ts=%us latTX=%uus | alert=%u i2cErr=%u",
-                p->node_id, it.rssi, p->co2_ppm, p->temperature_c, p->humidity_rh,
-                p->bus_voltage_v, p->current_ma, p->power_mw,
-                p->pressure_hpa, (unsigned)p->gas_resistance,
-                (unsigned)p->timestamp_s, (unsigned)p->tx_latency_us,
-                p->alert_flag, p->diag_i2c_errors);
+            log_packet(p, it.rssi);
         } else {
-            ESP_LOGW(TAG, "RX %u bytes (formato no-Nodo2) de %02X:%02X:%02X:%02X:%02X:%02X rssi=%d",
+            ESP_LOGW(TAG, "RX %u bytes (formato desconocido, no-NodoPacket_t) de %02X:%02X:%02X:%02X:%02X:%02X rssi=%d",
                 it.len, it.mac[0], it.mac[1], it.mac[2], it.mac[3], it.mac[4], it.mac[5], it.rssi);
         }
 
